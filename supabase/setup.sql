@@ -10,6 +10,9 @@ create table if not exists public.profiles (
   created_at timestamptz not null default now()
 );
 
+alter table public.profiles add column if not exists approval_status text not null default 'pending'
+  check (approval_status in ('pending', 'approved', 'rejected'));
+
 create table if not exists public.project_submissions (
   id uuid primary key default gen_random_uuid(),
   student_id uuid not null references public.profiles(id) on delete cascade,
@@ -102,13 +105,14 @@ as $$
   select exists (
     select 1 from public.project_submissions s
     where s.id = target_id
+      and exists (select 1 from public.profiles p where p.id = viewer_id and p.approval_status = 'approved')
       and (
         s.student_id = viewer_id
         or s.assigned_faculty_id = viewer_id
         or s.faculty_pref_1 = viewer_id
         or s.faculty_pref_2 = viewer_id
         or s.faculty_pref_3 = viewer_id
-        or public.current_ece_role() = 'admin'
+        or exists (select 1 from public.profiles p where p.id = viewer_id and p.role = 'admin')
       )
   )
 $$;
@@ -158,12 +162,12 @@ set search_path = public
 as $$
 begin
   if new.assigned_faculty_id is not null
-    and not exists (select 1 from public.profiles where id = new.assigned_faculty_id and role = 'faculty') then
+    and not exists (select 1 from public.profiles where id = new.assigned_faculty_id and role = 'faculty' and approval_status = 'approved') then
     raise exception 'Assigned guide must be an active faculty account.';
   end if;
-  if not exists (select 1 from public.profiles where id = new.faculty_pref_1 and role = 'faculty')
-    or (new.faculty_pref_2 is not null and not exists (select 1 from public.profiles where id = new.faculty_pref_2 and role = 'faculty'))
-    or (new.faculty_pref_3 is not null and not exists (select 1 from public.profiles where id = new.faculty_pref_3 and role = 'faculty')) then
+  if not exists (select 1 from public.profiles where id = new.faculty_pref_1 and role = 'faculty' and approval_status = 'approved')
+    or (new.faculty_pref_2 is not null and not exists (select 1 from public.profiles where id = new.faculty_pref_2 and role = 'faculty' and approval_status = 'approved'))
+    or (new.faculty_pref_3 is not null and not exists (select 1 from public.profiles where id = new.faculty_pref_3 and role = 'faculty' and approval_status = 'approved')) then
     raise exception 'Faculty preferences must reference active faculty accounts.';
   end if;
   return new;
@@ -233,14 +237,14 @@ create policy "student_create_own_submission"
 drop policy if exists "participants_read_submission" on public.project_submissions;
 create policy "participants_read_submission"
   on public.project_submissions for select to authenticated
-  using (
+  using (public.current_ece_role() is not null and (
     student_id = auth.uid()
     or assigned_faculty_id = auth.uid()
     or faculty_pref_1 = auth.uid()
     or faculty_pref_2 = auth.uid()
     or faculty_pref_3 = auth.uid()
     or public.current_ece_role() = 'admin'
-  );
+  ));
 
 drop policy if exists "student_edit_own_submission" on public.project_submissions;
 create policy "student_edit_own_submission"
@@ -269,19 +273,20 @@ create policy "admin_manage_all_submissions"
 drop policy if exists "participants_read_project_messages" on public.project_messages;
 create policy "participants_read_project_messages"
   on public.project_messages for select to authenticated
-  using (sender_id = auth.uid() or recipient_id = auth.uid());
+  using (public.current_ece_role() is not null and (sender_id = auth.uid() or recipient_id = auth.uid()));
 
 drop policy if exists "participants_send_project_messages" on public.project_messages;
 create policy "participants_send_project_messages"
   on public.project_messages for insert to authenticated
-  with check (sender_id = auth.uid());
+  with check (public.current_ece_role() is not null and sender_id = auth.uid());
 
 drop policy if exists "recipient_mark_message_read" on public.project_messages;
 create policy "recipient_mark_message_read"
   on public.project_messages for update to authenticated
-  using (recipient_id = auth.uid())
+  using (public.current_ece_role() is not null and recipient_id = auth.uid())
   with check (recipient_id = auth.uid());
 
+revoke all privileges on public.profiles, public.project_messages, public.project_submissions from public, anon, authenticated;
 grant select on public.profiles to authenticated;
 grant usage on schema public to authenticated;
 grant update (display_name) on public.profiles to authenticated;
@@ -303,8 +308,7 @@ revoke all on function public.guard_ece_message_participants() from public, anon
 
 -- Approval workflow: students and faculty can register, but neither can use the portal
 -- until a department administrator reviews their request.
-alter table public.profiles add column if not exists approval_status text not null default 'pending'
-  check (approval_status in ('pending', 'approved', 'rejected'));
+
 
 create table if not exists public.access_requests (
   id uuid primary key default gen_random_uuid(),
@@ -356,6 +360,7 @@ begin
   if decision not in ('approved', 'rejected') then raise exception 'Decision must be approved or rejected.'; end if;
   select * into req from public.access_requests where id = request_uuid for update;
   if not found then raise exception 'Access request not found.'; end if;
+  if req.status <> 'pending' then raise exception 'This request has already been reviewed.'; end if;
   update public.access_requests set status = decision, reviewed_at = now(), reviewed_by = auth.uid() where id = request_uuid;
   update public.profiles set
     approval_status = decision,
@@ -375,9 +380,9 @@ drop policy if exists "profiles_read_self_faculty_and_project_contacts" on publi
 create policy "profiles_read_self_faculty_and_project_contacts" on public.profiles for select to authenticated
   using (
     id = auth.uid()
-    or (role = 'faculty' and approval_status = 'approved')
+    or (public.current_ece_role() is not null and role = 'faculty' and approval_status = 'approved')
     or public.current_ece_role() = 'admin'
-    or (approval_status = 'approved' and exists (
+    or (public.current_ece_role() = 'faculty' and approval_status = 'approved' and exists (
       select 1 from public.project_submissions s where s.student_id = profiles.id
         and (s.assigned_faculty_id = auth.uid() or s.faculty_pref_1 = auth.uid() or s.faculty_pref_2 = auth.uid() or s.faculty_pref_3 = auth.uid())
     ))

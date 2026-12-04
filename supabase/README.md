@@ -1,5 +1,11 @@
 # Connect ECE Nexus to Supabase
 
+## Department demo (before college DNS is available)
+
+Open the portal and choose **Enter as a student** or **Enter as faculty**. No demo credentials or SMTP setup are needed. The two roles have different menus and dashboards. In the faculty view, open **Faculty workspace** to accept or decline sample project submissions and set deadlines. Open **Manage content** to publish or edit sample opportunities and project templates. Exit the demo and enter as a student to see those updates, deadlines, and templates, and try submitting an idea from a template.
+
+Demo accounts and content are examples stored in that browser's local storage. They are for walkthroughs only: they do not create Supabase accounts, send email, or synchronize across devices. Real student/faculty sign-in and shared production data still require the Supabase setup below.
+
 The portal uses Supabase Auth for email/password login and PostgreSQL row-level security for student submissions, faculty inboxes, and project messages. New student and faculty accounts enter an administrator approval queue.
 
 ## Set up the database
@@ -32,7 +38,7 @@ set status = 'approved', reviewed_at = now()
 where user_id = (select id from public.profiles where email = 'admin@college.edu');
 ```
 
-Then return to the portal, choose **Department administrator? Log in**, and use that account's own email and password. The new **Access requests** page lists requests with each person's name, email, role, and faculty domain. Select **Approve** or **Reject**. Approved users can log in with the same email and password they registered; they do not receive or share credentials with the administrator.
+Then return to the portal, open **Already have a real account?**, choose **Administrator**, and use that account's own email and password. The new **Access requests** page lists requests with each person's name, email, role, and faculty domain. Select **Approve** or **Reject**. Approved users can log in with the same email and password they registered; they do not receive or share credentials with the administrator.
 
 ## Student and faculty access
 
